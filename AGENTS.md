@@ -38,6 +38,7 @@ O hook de commit roda G1 e G2 no que está em stage. Não use `--no-verify`.
 - `api/src/services/` não conhece Express, Multer nem `api/src/http/`, nem por tipo (G6). Erro de regra é `AppError`, de `api/src/services/errors.ts`.
 - Em `api/src/`, `@prisma/client` só entra em `repositories/` (G11); `openai` só em `api/src/integrations/` (G7).
 - Variável de ambiente só em `api/src/config/` e `web/src/config/` (G5). Endereço fixo, em lugar nenhum (G12).
+- `any` é proibido, até em teste (G2): descreva o tipo ou use `unknown` e confira antes de usar.
 - `web/` não importa nada de `api/`, nem tipo (G8). Sem import circular (G9) nem código sem uso (G10).
 - Quem liga repositório a serviço é `api/src/main.ts`.
 
