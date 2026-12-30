@@ -25,9 +25,9 @@ export default tseslint.config(
   { files: ['**/*.cjs'], rules: { '@typescript-eslint/no-require-imports': 'off' } },
   { files: ['api/src/**'], ignores: ['api/src/config/**'], rules: { 'balcao/G5-process-env': 'error' } },
   { files: ['web/src/**'], ignores: ['web/src/config/**'], rules: { 'balcao/G5-import-meta-env': 'error' } },
-  { files: ['web/**'], rules: { 'balcao/G8-api-path': 'error', 'balcao/G8-opaque-import': 'error' } },
-  // Import que o dependency-cruiser não consegue seguir conta como violação da regra de import da pasta.
-  { files: ['api/src/**'], ignores: ['api/src/{http,services,integrations}/**'], rules: { 'balcao/G7-opaque-import': 'error' } },
+  { files: ['web/**'], rules: { 'balcao/G8-api-path': 'error', 'balcao/G7-opaque-import': 'error', 'balcao/G8-opaque-import': 'error' } },
+  // Import que o dependency-cruiser não consegue seguir conta como violação de cada regra de import que vale na pasta.
+  { files: ['api/src/**'], ignores: ['api/src/integrations/**'], rules: { 'balcao/G7-opaque-import': 'error' } },
   { files: ['api/src/http/**'], rules: { 'balcao/G4-opaque-import': 'error' } },
   { files: ['api/src/services/**'], rules: { 'balcao/G6-opaque-import': 'error' } },
   { files: ['api/src/**', 'web/src/**'], rules: { 'balcao/G12-fixed-address': 'error' } },

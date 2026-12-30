@@ -17,7 +17,7 @@
 | G11 | `@prisma/client` só em `api/src/repositories/` | dependency-cruiser |
 | G12 | Nenhum endereço fixo em `api/src/` e `web/src/` | ESLint, regra local |
 
-Import que o dependency-cruiser não consegue seguir, como `require` guardado em variável ou caminho montado, é acusado pela regra local, com o ID da regra de import daquela pasta.
+Import que o dependency-cruiser não consegue seguir, como `require` guardado em variável ou caminho montado, é acusado pela regra local com o ID de cada regra de import que vale naquela pasta: não dá para saber qual delas ele fura. Use o caminho literal.
 
 A configuração fica em `eslint.config.mjs`, `gates/eslint-rules.mjs`, `.dependency-cruiser.cjs`, `api/knip.json` e `web/knip.json`. Quem junta tudo é `scripts/gates.mjs`.
 

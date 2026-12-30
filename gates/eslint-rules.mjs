@@ -64,14 +64,16 @@ const apiPath = {
   meta: { type: 'problem', schema: [], messages: { api: 'o front não carrega arquivos da API ("{{text}}")' } },
   create(context) {
     const dir = path.dirname(context.filename)
+    const check = (node) => {
+      const text = staticText(node)
+      if (typeof text === 'string' && /^\.\.?\//.test(text) && path.resolve(dir, text).startsWith(API_DIR)) {
+        context.report({ node, messageId: 'api', data: { text } })
+      }
+    }
+    // import, export e require já são vistos pelo dependency-cruiser; aqui ficam import.meta.glob e new URL.
     return {
-      // import, export e require já são vistos pelo dependency-cruiser; aqui ficam import.meta.glob e new URL.
-      ':matches(CallExpression, NewExpression) :matches(Literal, TemplateLiteral)'(node) {
-        const text = staticText(node)
-        if (typeof text !== 'string' || !/^\.\.?\//.test(text)) return
-        if (node.parent.type === 'ImportExpression' || node.parent.callee?.name === 'require') return
-        if (path.resolve(dir, text).startsWith(API_DIR)) context.report({ node, messageId: 'api', data: { text } })
-      },
+      'CallExpression[callee.object.type="MetaProperty"] :matches(Literal, TemplateLiteral)': check,
+      'NewExpression[callee.name="URL"] > :matches(Literal, TemplateLiteral)': check,
     }
   },
 }
@@ -84,10 +86,14 @@ const opaqueImport = {
     return {
       ImportExpression: (node) => checkTarget(node, node.source),
       'CallExpression[callee.name="require"]': (node) => checkTarget(node, node.arguments[0]),
-      // `require` guardado em outra variável, module.require e createRequire.
-      Identifier(node) {
-        const isDirectCall = node.parent.type === 'CallExpression' && node.parent.callee === node
-        if (node.name === 'createRequire' || (node.name === 'require' && !isDirectCall)) report(node)
+      'ImportSpecifier[imported.name="createRequire"]': report,
+      'MemberExpression[object.name="module"][property.name="require"]': report,
+      // `require` guardado em outra variável.
+      'Program:exit'() {
+        for (const { identifier } of context.sourceCode.scopeManager.globalScope.through) {
+          const isDirectCall = identifier.parent.type === 'CallExpression' && identifier.parent.callee === identifier
+          if (identifier.name === 'require' && !isDirectCall) report(identifier)
+        }
       },
     }
   },

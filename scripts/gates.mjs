@@ -2,13 +2,13 @@
 // Uso: npm run gates            (todas)
 //      npm run gates -- G1 G2   (só essas regras)
 import { spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
 const ROOT = path.resolve(import.meta.dirname, '..')
 const RULES = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G11', 'G12']
-const SOURCES = ['api/src', 'api/prisma', 'api/test', 'web/src', 'web/vite.config.ts']
+const SOURCE_FILE = /\.[cm]?[jt]sx?$/
 const UNUSED = {
   files: 'arquivo sem uso',
   exports: 'export sem uso',
@@ -42,7 +42,7 @@ async function typecheck(project) {
     return match ? [{ id: 'G1', file: `${project}/${match[1]}`, detail: `linha ${match[2]}: ${match[3]}` }] : []
   })
   const own = violations.filter(({ file }) => !file.includes('node_modules/'))
-  return { failed: code !== 0 && !violations.length, violations: own, output, fallback: { id: 'G1', file: `${project}/tsconfig.json` } }
+  return { failed: code !== 0 && !violations.length, violations: own, output, configFile: `${project}/tsconfig.json` }
 }
 
 async function lint() {
@@ -55,7 +55,7 @@ async function lint() {
       detail: `linha ${line ?? 1}: ${firstLine(message)}${ruleId ? ` (${ruleId})` : ''}`,
     })),
   )
-  return { failed: !report || code !== 0, violations, output, fallback: { id: 'G2', file: 'eslint.config.mjs' } }
+  return { failed: !report || code !== 0, violations, output, configFile: 'eslint.config.mjs' }
 }
 
 async function unitTests() {
@@ -73,11 +73,16 @@ async function unitTests() {
     return details.map((detail) => ({ id: 'G3', file: relative(name), detail }))
   })
   const suspect = output.match(/src\/\S+?\.test\.ts/)?.[0]
-  return { failed: !results || code !== 0, violations, output, fallback: { id: 'G3', file: suspect ? `api/${suspect}` : 'api/vitest.config.mts' } }
+  return { failed: !results || code !== 0, violations, output, configFile: suspect ? `api/${suspect}` : 'api/vitest.config.mts' }
 }
 
 async function dependencyRules() {
-  const { code, stdout, output } = await runNode([bin('', 'dependency-cruiser/bin/dependency-cruiser.mjs'), '--config', '.dependency-cruiser.cjs', '--output-type', 'json', ...SOURCES])
+  const sources = ['api', 'web'].flatMap((project) =>
+    readdirSync(path.join(ROOT, project), { withFileTypes: true })
+      .filter((entry) => (entry.isDirectory() ? !['node_modules', 'dist'].includes(entry.name) : SOURCE_FILE.test(entry.name)))
+      .map(({ name }) => `${project}/${name}`),
+  )
+  const { code, stdout, output } = await runNode([bin('', 'dependency-cruiser/bin/dependency-cruiser.mjs'), '--config', '.dependency-cruiser.cjs', '--output-type', 'json', ...sources])
   const report = parse(stdout)?.summary?.violations
   const violations = (report ?? []).flatMap(({ rule, from, to, cycle }) => {
     if (!cycle) return [{ id: rule.name, file: from, detail: `importa ${to}` }]
@@ -85,7 +90,7 @@ async function dependencyRules() {
     const members = cycle.map(({ name }) => name)
     return members.map((file) => ({ id: rule.name, file, detail: `import circular: ${[...members, members[0]].join(' -> ')}` }))
   })
-  return { failed: !report || code !== 0, violations, output, fallback: { id: 'G4', file: '.dependency-cruiser.cjs' } }
+  return { failed: !report || code !== 0, violations, output, configFile: '.dependency-cruiser.cjs' }
 }
 
 async function unusedCode(project) {
@@ -96,7 +101,7 @@ async function unusedCode(project) {
       (issue[type] ?? []).map(({ name, line }) => ({ id: 'G10', file: `${project}/${issue.file}`, detail: type === 'files' ? label : `${line ? `linha ${line}: ` : ''}${label}: ${name}` })),
     ),
   )
-  return { failed: !report || code !== 0, violations, output, fallback: { id: 'G10', file: `${project}/knip.json` } }
+  return { failed: !report || code !== 0, violations, output, configFile: `${project}/knip.json` }
 }
 
 // Relatório ilegível vira undefined, e a verificação conta como falha mesmo que a ferramenta saia com 0.
@@ -133,11 +138,11 @@ if (missing.length) {
 const isSelected = (id) => !selected.length || selected.includes(id)
 const outcomes = await Promise.all(
   CHECKS.filter(({ rules }) => rules.some(isSelected)).map(async ({ name, rules, run }) => {
-    const { failed, violations, output, fallback } = await run()
+    const { failed, violations, output, configFile } = await run().catch((error) => ({ failed: true, violations: [], output: error.stack, configFile: 'scripts/gates.mjs' }))
     // Ferramenta que falhou sem violação reconhecida não pode passar em silêncio.
     if (failed && !violations.length) {
       console.log(`${output.trim()}\n`)
-      violations.push({ ...fallback, detail: `${name}: a ferramenta falhou, veja a saída acima` })
+      violations.push({ id: rules.find(isSelected), file: configFile, detail: `${name}: a ferramenta falhou, veja a saída acima` })
     }
     const relevant = violations.filter(({ id }) => isSelected(id) || !rules.includes(id))
     console.log(`${relevant.length ? 'falhou' : 'ok    '}  ${name} (${rules.filter(isSelected).join(', ')})`)
