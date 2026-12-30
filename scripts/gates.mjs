@@ -35,76 +35,83 @@ function runNode(args, cwd = '.') {
 }
 
 async function typecheck(project) {
-  const { code, output } = await runNode([bin(project, 'typescript/bin/tsc'), '--noEmit', '--pretty', 'false'], project)
+  // skipLibCheck calaria também os .d.ts do projeto. Ligada a checagem, só erro dentro de node_modules é ignorado.
+  const { code, output } = await runNode([bin(project, 'typescript/bin/tsc'), '--noEmit', '--pretty', 'false', '--skipLibCheck', 'false'], project)
   const violations = output.split('\n').flatMap((line) => {
     const match = line.match(/^(\S.*?)\((\d+),\d+\): error (.*)$/)
     return match ? [{ id: 'G1', file: `${project}/${match[1]}`, detail: `linha ${match[2]}: ${match[3]}` }] : []
   })
-  return { code, violations, output, fallback: { id: 'G1', file: `${project}/tsconfig.json` } }
+  const own = violations.filter(({ file }) => !file.includes('node_modules/'))
+  return { failed: code !== 0 && !violations.length, violations: own, output, fallback: { id: 'G1', file: `${project}/tsconfig.json` } }
 }
 
 async function lint() {
   const { code, stdout, output } = await runNode([bin('', 'eslint/bin/eslint.js'), '--format', 'json', '--max-warnings', '0', 'api', 'web'])
-  const violations = parse(stdout, []).flatMap(({ filePath, messages }) =>
+  const report = parse(stdout)
+  const violations = (report ?? []).flatMap(({ filePath, messages }) =>
     messages.map(({ ruleId, line, message }) => ({
       id: ruleId?.match(/^balcao\/(G\d+)-/)?.[1] ?? 'G2',
       file: relative(filePath),
       detail: `linha ${line ?? 1}: ${firstLine(message)}${ruleId ? ` (${ruleId})` : ''}`,
     })),
   )
-  return { code, violations, output, fallback: { id: 'G2', file: 'eslint.config.mjs' } }
+  return { failed: !report || code !== 0, violations, output, fallback: { id: 'G2', file: 'eslint.config.mjs' } }
 }
 
 async function unitTests() {
   const dir = mkdtempSync(path.join(tmpdir(), 'balcao-gates-'))
-  const report = path.join(dir, 'vitest.json')
-  const { code, output } = await runNode([bin('api', 'vitest/vitest.mjs'), 'run', '--reporter=default', '--reporter=json', `--outputFile.json=${report}`], 'api')
-  const results = existsSync(report) ? parse(readFileSync(report, 'utf8'), {}).testResults ?? [] : []
+  const reportFile = path.join(dir, 'vitest.json')
+  const { code, output } = await runNode([bin('api', 'vitest/vitest.mjs'), 'run', '--reporter=default', '--reporter=json', `--outputFile.json=${reportFile}`], 'api')
+  const results = existsSync(reportFile) ? parse(readFileSync(reportFile, 'utf8'))?.testResults : undefined
   rmSync(dir, { recursive: true })
-  const violations = results
-    .filter(({ status }) => status !== 'passed')
-    .flatMap(({ name, message, assertionResults }) => {
-      const failed = assertionResults.filter(({ status }) => status === 'failed')
-      const details = failed.length ? failed.map(({ fullName, failureMessages }) => `${fullName}: ${firstLine(failureMessages[0] ?? '')}`) : [firstLine(message)]
-      return details.map((detail) => ({ id: 'G3', file: relative(name), detail }))
-    })
+  const violations = (results ?? []).flatMap(({ name, status, message, assertionResults }) => {
+    // Teste pulado (`it.skip`, `it.todo`) também conta: a regra pede que todos rodem.
+    const details = assertionResults
+      .filter((test) => test.status !== 'passed')
+      .map((test) => `${test.fullName}: ${test.status === 'failed' ? firstLine(test.failureMessages[0] ?? '') : 'teste não executado'}`)
+    if (!details.length && status !== 'passed') details.push(firstLine(message))
+    return details.map((detail) => ({ id: 'G3', file: relative(name), detail }))
+  })
   const suspect = output.match(/src\/\S+?\.test\.ts/)?.[0]
-  return { code, violations, output, fallback: { id: 'G3', file: suspect ? `api/${suspect}` : 'api/vitest.config.mts' } }
+  return { failed: !results || code !== 0, violations, output, fallback: { id: 'G3', file: suspect ? `api/${suspect}` : 'api/vitest.config.mts' } }
 }
 
 async function dependencyRules() {
   const { code, stdout, output } = await runNode([bin('', 'dependency-cruiser/bin/dependency-cruiser.mjs'), '--config', '.dependency-cruiser.cjs', '--output-type', 'json', ...SOURCES])
-  const violations = (parse(stdout, {}).summary?.violations ?? []).flatMap(({ rule, from, to, cycle }) => {
+  const report = parse(stdout)?.summary?.violations
+  const violations = (report ?? []).flatMap(({ rule, from, to, cycle }) => {
     if (!cycle) return [{ id: rule.name, file: from, detail: `importa ${to}` }]
     // A ferramenta acusa cada ciclo uma vez só; a lista final traz todos os arquivos dele.
     const members = cycle.map(({ name }) => name)
     return members.map((file) => ({ id: rule.name, file, detail: `import circular: ${[...members, members[0]].join(' -> ')}` }))
   })
-  return { code: violations.length ? 1 : code, violations, output, fallback: { id: 'G4', file: '.dependency-cruiser.cjs' } }
+  return { failed: !report || code !== 0, violations, output, fallback: { id: 'G4', file: '.dependency-cruiser.cjs' } }
 }
 
 async function unusedCode(project) {
   const { code, stdout, output } = await runNode([bin('', 'knip/bin/knip.js'), '--directory', project, '--include', Object.keys(UNUSED).join(','), '--reporter', 'json', '--no-progress'])
-  const violations = parse(stdout, {}).issues?.flatMap((issue) =>
+  const report = parse(stdout)?.issues
+  const violations = (report ?? []).flatMap((issue) =>
     Object.entries(UNUSED).flatMap(([type, label]) =>
       (issue[type] ?? []).map(({ name, line }) => ({ id: 'G10', file: `${project}/${issue.file}`, detail: type === 'files' ? label : `${line ? `linha ${line}: ` : ''}${label}: ${name}` })),
     ),
   )
-  return { code, violations: violations ?? [], output, fallback: { id: 'G10', file: `${project}/knip.json` } }
+  return { failed: !report || code !== 0, violations, output, fallback: { id: 'G10', file: `${project}/knip.json` } }
 }
 
-function parse(text, empty) {
+// Relatório ilegível vira undefined, e a verificação conta como falha mesmo que a ferramenta saia com 0.
+function parse(text) {
   try {
     return JSON.parse(text)
   } catch {
-    return empty
+    return undefined
   }
 }
 
 const CHECKS = [
   { name: 'tipos da API', rules: ['G1'], run: () => typecheck('api') },
   { name: 'tipos do front', rules: ['G1'], run: () => typecheck('web') },
-  { name: 'lint', rules: ['G2', 'G5', 'G8', 'G12'], run: lint },
+  { name: 'lint', rules: ['G2', 'G4', 'G5', 'G6', 'G7', 'G8', 'G12'], run: lint },
   { name: 'testes unitários', rules: ['G3'], run: unitTests },
   { name: 'dependências entre módulos', rules: ['G4', 'G6', 'G7', 'G8', 'G9', 'G11'], run: dependencyRules },
   { name: 'código sem uso na API', rules: ['G10'], run: () => unusedCode('api') },
@@ -126,11 +133,11 @@ if (missing.length) {
 const isSelected = (id) => !selected.length || selected.includes(id)
 const outcomes = await Promise.all(
   CHECKS.filter(({ rules }) => rules.some(isSelected)).map(async ({ name, rules, run }) => {
-    const { code, violations, output, fallback } = await run()
+    const { failed, violations, output, fallback } = await run()
     // Ferramenta que falhou sem violação reconhecida não pode passar em silêncio.
-    if (code !== 0 && !violations.length) {
+    if (failed && !violations.length) {
       console.log(`${output.trim()}\n`)
-      violations.push({ ...fallback, detail: `${name}: a ferramenta falhou (código ${code}), veja a saída acima` })
+      violations.push({ ...fallback, detail: `${name}: a ferramenta falhou, veja a saída acima` })
     }
     const relevant = violations.filter(({ id }) => isSelected(id) || !rules.includes(id))
     console.log(`${relevant.length ? 'falhou' : 'ok    '}  ${name} (${rules.filter(isSelected).join(', ')})`)

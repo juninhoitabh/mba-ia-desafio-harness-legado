@@ -1,0 +1,5 @@
+const carregar = require
+
+export function criarApp(): unknown {
+  return carregar('express')()
+}

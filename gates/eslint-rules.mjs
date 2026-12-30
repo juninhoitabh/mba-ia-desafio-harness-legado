@@ -1,11 +1,13 @@
-// Regras locais do ESLint: G5 (ambiente só em config/), G8 (caminho da API fora de um import) e G12 (sem endereço fixo).
+// Regras locais do ESLint: G5 (ambiente só em config/), G8 (caminho da API fora de um import),
+// import que o dependency-cruiser não consegue seguir (G4, G6, G7, G8) e G12 (sem endereço fixo).
 import path from 'node:path'
 
 const API_DIR = path.resolve(import.meta.dirname, '../api') + path.sep
 const PROCESS_MODULES = new Set(['process', 'node:process'])
 const GLOBAL_OBJECTS = new Set(['globalThis', 'global'])
-const FIXED_ADDRESS = /(^|:\/\/|@)(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(:|\/|$)|^\/tmp(\/|$)/i
+const FIXED_ADDRESS = /(^|:\/\/|@)(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\])(:(\d|$)|\/|$)|^\/tmp(\/|$)/i
 
+const staticText = (node) => (node?.type === 'TemplateLiteral' && !node.expressions.length ? node.quasis[0].value.cooked : node?.value)
 const isPlainAccess = (node, object) => node?.type === 'MemberExpression' && node.object === object && !node.computed && node.property.name !== 'env'
 
 const processEnv = {
@@ -13,9 +15,10 @@ const processEnv = {
   create(context) {
     const report = (node) => context.report({ node, messageId: 'env' })
     const checkSource = (node, source) => {
-      const name = source?.type === 'TSLiteralType' ? source.literal.value : (source?.value ?? source?.quasis?.[0].value.cooked)
-      if (PROCESS_MODULES.has(name)) report(node)
+      if (PROCESS_MODULES.has(staticText(source?.type === 'TSLiteralType' ? source.literal : source))) report(node)
     }
+    // Importar pelo nome outro membro, como `Platform`, não dá acesso ao ambiente.
+    const givesEnv = ({ type, imported }) => type !== 'ImportSpecifier' || ['env', 'default'].includes(imported.name ?? imported.value)
     return {
       // Qualquer uso de `process` que não seja `process.<membro>` pode virar um apelido para process.env.
       'Program:exit'() {
@@ -28,20 +31,20 @@ const processEnv = {
             if (!isPlainAccess(parent, identifier) && !isOtherType) report(identifier)
           }
           if (GLOBAL_OBJECTS.has(identifier.name)) {
-            const member = parent.type === 'MemberExpression' && (parent.computed ? parent.property.value : parent.property.name)
+            const member = parent.type === 'MemberExpression' && (parent.computed ? staticText(parent.property) : parent.property.name)
             const destructured = parent.type === 'VariableDeclarator' && parent.id.type === 'ObjectPattern'
             const aliased = parent.type === 'VariableDeclarator' && parent.id.type === 'Identifier'
-            if (member === 'process' || aliased || (destructured && parent.id.properties.some((p) => p.key?.name === 'process'))) report(identifier)
+            if (member === 'process' || aliased || (destructured && parent.id.properties.some((p) => p.type === 'RestElement' || (p.computed ? staticText(p.key) : (p.key.name ?? p.key.value)) === 'process'))) report(identifier)
           }
         }
       },
-      ImportDeclaration: (node) => checkSource(node, node.source),
+      ImportDeclaration: (node) => node.specifiers.some(givesEnv) && checkSource(node, node.source),
       ExportNamedDeclaration: (node) => checkSource(node, node.source),
       ExportAllDeclaration: (node) => checkSource(node, node.source),
       ImportExpression: (node) => checkSource(node, node.source),
       TSImportType: (node) => checkSource(node, node.source ?? node.argument),
       TSExternalModuleReference: (node) => checkSource(node, node.expression),
-      CallExpression: (node) => node.arguments[0] && checkSource(node, node.arguments[0]),
+      'CallExpression[callee.name="require"]': (node) => checkSource(node, node.arguments[0]),
     }
   },
 }
@@ -63,10 +66,28 @@ const apiPath = {
     const dir = path.dirname(context.filename)
     return {
       // import, export e require já são vistos pelo dependency-cruiser; aqui ficam import.meta.glob e new URL.
-      ':matches(CallExpression, NewExpression) Literal'(node) {
-        if (typeof node.value !== 'string' || !/^\.\.?\//.test(node.value)) return
+      ':matches(CallExpression, NewExpression) :matches(Literal, TemplateLiteral)'(node) {
+        const text = staticText(node)
+        if (typeof text !== 'string' || !/^\.\.?\//.test(text)) return
         if (node.parent.type === 'ImportExpression' || node.parent.callee?.name === 'require') return
-        if (path.resolve(dir, node.value).startsWith(API_DIR)) context.report({ node, messageId: 'api', data: { text: node.value } })
+        if (path.resolve(dir, text).startsWith(API_DIR)) context.report({ node, messageId: 'api', data: { text } })
+      },
+    }
+  },
+}
+
+const opaqueImport = {
+  meta: { type: 'problem', schema: [], messages: { opaque: 'import que os gates não conseguem seguir: use o caminho literal' } },
+  create(context) {
+    const report = (node) => context.report({ node, messageId: 'opaque' })
+    const checkTarget = (node, target) => typeof staticText(target) !== 'string' && report(node)
+    return {
+      ImportExpression: (node) => checkTarget(node, node.source),
+      'CallExpression[callee.name="require"]': (node) => checkTarget(node, node.arguments[0]),
+      // `require` guardado em outra variável, module.require e createRequire.
+      Identifier(node) {
+        const isDirectCall = node.parent.type === 'CallExpression' && node.parent.callee === node
+        if (node.name === 'createRequire' || (node.name === 'require' && !isDirectCall)) report(node)
       },
     }
   },
@@ -86,4 +107,15 @@ const fixedAddress = {
   },
 }
 
-export default { rules: { 'G5-process-env': processEnv, 'G5-import-meta-env': importMetaEnv, 'G8-api-path': apiPath, 'G12-fixed-address': fixedAddress } }
+export default {
+  rules: {
+    'G4-opaque-import': opaqueImport,
+    'G5-import-meta-env': importMetaEnv,
+    'G5-process-env': processEnv,
+    'G6-opaque-import': opaqueImport,
+    'G7-opaque-import': opaqueImport,
+    'G8-api-path': apiPath,
+    'G8-opaque-import': opaqueImport,
+    'G12-fixed-address': fixedAddress,
+  },
+}

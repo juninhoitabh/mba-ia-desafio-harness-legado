@@ -7,15 +7,17 @@
 | G1 | Zero erro de tipo em `api/` e `web/` | TypeScript (`tsc --noEmit`) |
 | G2 | Lint sem erro nem aviso | ESLint com typescript-eslint |
 | G3 | Testes unitários da API passam | Vitest |
-| G4 | `api/src/http/` não importa Prisma nem repositório | dependency-cruiser |
+| G4 | `api/src/http/` não importa Prisma nem repositório | dependency-cruiser e ESLint, regra local |
 | G5 | `process.env` só em `api/src/config/`; `import.meta.env` só em `web/src/config/` | ESLint, regra local |
-| G6 | `api/src/services/` não importa Express, Multer nem `api/src/http/` | dependency-cruiser |
-| G7 | `openai` só em `api/src/integrations/` | dependency-cruiser |
+| G6 | `api/src/services/` não importa Express, Multer nem `api/src/http/` | dependency-cruiser e ESLint, regra local |
+| G7 | `openai` só em `api/src/integrations/` | dependency-cruiser e ESLint, regra local |
 | G8 | `web/` não importa arquivos de `api/` | dependency-cruiser e ESLint, regra local |
 | G9 | Nenhum import circular | dependency-cruiser |
 | G10 | Nenhum arquivo, export, tipo ou dependência sem uso | Knip |
 | G11 | `@prisma/client` só em `api/src/repositories/` | dependency-cruiser |
 | G12 | Nenhum endereço fixo em `api/src/` e `web/src/` | ESLint, regra local |
+
+Import que o dependency-cruiser não consegue seguir, como `require` guardado em variável ou caminho montado, é acusado pela regra local, com o ID da regra de import daquela pasta.
 
 A configuração fica em `eslint.config.mjs`, `gates/eslint-rules.mjs`, `.dependency-cruiser.cjs`, `api/knip.json` e `web/knip.json`. Quem junta tudo é `scripts/gates.mjs`.
 
@@ -27,7 +29,7 @@ O worker abria uma conexão própria com o banco e montava as próprias consulta
 
 ### G12: nenhum endereço fixo
 
-Era isto que impedia duas cópias juntas: o CORS só aceitava `http://localhost:5173`, o front chamava `http://localhost:4000` em três arquivos e os anexos iam para `/tmp/balcao/uploads`. O pior caso é silencioso: o front de uma cópia funciona, mas grava na API da outra. A regra acusa `localhost`, IP local e caminho em `/tmp` em qualquer texto do código, inclusive em `config/`.
+Era isto que impedia duas cópias juntas: o CORS só aceitava `http://localhost:5173`, o front chamava `http://localhost:4000` em três arquivos e os anexos iam para `/tmp/balcao/uploads`. O pior caso é silencioso: o front de uma cópia funciona, mas grava na API da outra. A regra acusa texto com endereço de rede local (`localhost`, `127.x.x.x`, `0.0.0.0`, `[::1]`) ou caminho em `/tmp`, inclusive em `config/`.
 
 ### Como ver cada uma falhar
 

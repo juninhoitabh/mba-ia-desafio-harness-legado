@@ -64,10 +64,10 @@ A IA roda em modo fake, sem chave. Problemas comuns, `.env` e testes de integra�
 | G1 | Zero erro de tipo em `api/` e `web/` | TypeScript |
 | G2 | Lint sem erro nem aviso | ESLint |
 | G3 | Testes unitários da API passam | Vitest |
-| G4 | `api/src/http/` não importa Prisma nem repositório | dependency-cruiser |
+| G4 | `api/src/http/` não importa Prisma nem repositório | dependency-cruiser e ESLint, regra local |
 | G5 | `process.env` e `import.meta.env` só nas pastas `config/` | ESLint, regra local |
-| G6 | `api/src/services/` não importa Express, Multer nem `api/src/http/` | dependency-cruiser |
-| G7 | `openai` só em `api/src/integrations/` | dependency-cruiser |
+| G6 | `api/src/services/` não importa Express, Multer nem `api/src/http/` | dependency-cruiser e ESLint, regra local |
+| G7 | `openai` só em `api/src/integrations/` | dependency-cruiser e ESLint, regra local |
 | G8 | `web/` não importa arquivos de `api/` | dependency-cruiser e ESLint, regra local |
 | G9 | Nenhum import circular | dependency-cruiser |
 | G10 | Nenhum arquivo, export, tipo ou dependência sem uso | Knip |
