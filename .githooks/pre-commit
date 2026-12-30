@@ -1,0 +1,23 @@
+#!/bin/sh
+# Roda tipo (G1) e lint (G2) antes de cada commit. Ativado por `npm run up` (core.hooksPath).
+# Verifica uma cópia do que está em stage: arquivo corrigido só na pasta de trabalho não libera o commit.
+set -u
+root=$(git rev-parse --show-toplevel)
+
+if [ ! -d "$root/node_modules" ] || [ ! -d "$root/api/node_modules" ] || [ ! -d "$root/web/node_modules" ]; then
+  echo "pre-commit: faltam dependências. Rode npm run up nesta cópia antes de commitar." >&2
+  exit 1
+fi
+
+mkdir -p "$root/.balcao"
+staged=$(mktemp -d "$root/.balcao/staged.XXXXXX") || exit 1
+trap 'rm -rf "$staged"' EXIT
+git checkout-index --all --prefix="$staged/" || exit 1
+for project in . api web; do
+  ln -s "$root/$project/node_modules" "$staged/$project/node_modules" || exit 1
+done
+
+if ! node "$staged/scripts/gates.mjs" G1 G2; then
+  echo "pre-commit: commit bloqueado pelos gates de tipo e lint." >&2
+  exit 1
+fi
