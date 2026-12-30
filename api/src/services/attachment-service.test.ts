@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import { AttachmentService } from './attachment-service'
+import { AppError } from './errors'
 import { TicketService } from './ticket-service'
+import { CurrentUser } from '../domain/ticket'
+import { AttachmentRepository } from '../repositories/attachment-repository'
 
-function fakeTicketService(ticket: any) {
+type Upload = Parameters<AttachmentService['upload']>[0]
+
+function fakeTicketService(ticket: { id: string; customerId: string }) {
   return {
-    getById: async (user: any, id: string) => {
+    getById: async (user: CurrentUser, id: string) => {
       if (id !== ticket.id || (user.role === 'customer' && user.id !== ticket.customerId)) {
-        const { HttpError } = await import('../http/errors')
-        throw new HttpError(404, 'not_found', 'Chamado não encontrado')
+        throw new AppError(404, 'not_found', 'Chamado não encontrado')
       }
       return ticket
     },
@@ -15,7 +19,7 @@ function fakeTicketService(ticket: any) {
 }
 
 const fakeAttachments = {
-  create: async (data: any) => ({ id: 'att1', createdAt: new Date(), ...data }),
+  create: async (data: Parameters<AttachmentRepository['create']>[0]) => ({ id: 'att1', createdAt: new Date(), ...data }),
   findById: async () => null,
 }
 
@@ -25,12 +29,12 @@ describe('AttachmentService', () => {
   const service = new AttachmentService(fakeAttachments, fakeTicketService(ticket))
 
   it('exige arquivo', async () => {
-    const req: any = { user: { id: 'c1', role: 'customer' } }
+    const req: Upload = { user: { id: 'c1', role: 'customer' } }
     await expect(service.upload(req, 't1')).rejects.toMatchObject({ status: 422 })
   })
 
   it('recusa arquivo maior que 5 MB', async () => {
-    const req: any = {
+    const req: Upload = {
       user: { id: 'c1', role: 'customer' },
       file: { size: 5 * 1024 * 1024 + 1, mimetype: 'text/plain', originalname: 'a.txt', buffer: Buffer.from('') },
     }
@@ -38,7 +42,7 @@ describe('AttachmentService', () => {
   })
 
   it('recusa tipo não suportado', async () => {
-    const req: any = {
+    const req: Upload = {
       user: { id: 'c1', role: 'customer' },
       file: { size: 10, mimetype: 'image/gif', originalname: 'a.gif', buffer: Buffer.from('') },
     }
@@ -46,7 +50,7 @@ describe('AttachmentService', () => {
   })
 
   it('não deixa outro cliente enviar', async () => {
-    const req: any = { user: { id: 'c2', role: 'customer' } }
+    const req: Upload = { user: { id: 'c2', role: 'customer' } }
     await expect(service.upload(req, 't1')).rejects.toMatchObject({ status: 404 })
   })
 })
