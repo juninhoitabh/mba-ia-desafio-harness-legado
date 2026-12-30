@@ -1,0 +1,5 @@
+import type { ChatCompletion } from 'openai/resources/chat/completions'
+
+export function textoDaIa(resposta: ChatCompletion): string | null {
+  return resposta.choices[0].message.content
+}

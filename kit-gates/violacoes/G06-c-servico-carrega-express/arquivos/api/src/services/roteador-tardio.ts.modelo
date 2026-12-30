@@ -1,0 +1,4 @@
+export async function criarRoteador(): Promise<unknown> {
+  const { Router } = await import('express')
+  return Router()
+}

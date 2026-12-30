@@ -1,0 +1,148 @@
+// Roda todas as verificações, sem parar na primeira falha, e termina com uma linha por violação.
+// Uso: npm run gates            (todas)
+//      npm run gates -- G1 G2   (só essas regras)
+import { spawn } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+
+const ROOT = path.resolve(import.meta.dirname, '..')
+const RULES = ['G1', 'G2', 'G3', 'G4', 'G5', 'G6', 'G7', 'G8', 'G9', 'G10', 'G11', 'G12']
+const SOURCES = ['api/src', 'api/prisma', 'api/test', 'web/src', 'web/vite.config.ts']
+const UNUSED = {
+  files: 'arquivo sem uso',
+  exports: 'export sem uso',
+  nsExports: 'export sem uso',
+  types: 'tipo exportado sem uso',
+  nsTypes: 'tipo exportado sem uso',
+  dependencies: 'dependência sem uso',
+  devDependencies: 'dependência sem uso',
+}
+
+const bin = (project, file) => path.join(ROOT, project, 'node_modules', file)
+const relative = (file) => path.relative(ROOT, path.resolve(ROOT, file)).split(path.sep).join('/')
+const firstLine = (text) => text.trim().split('\n')[0]
+
+function runNode(args, cwd = '.') {
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, args, { cwd: path.join(ROOT, cwd), env: { ...process.env, NO_COLOR: '1' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => (stdout += chunk))
+    child.stderr.on('data', (chunk) => (stderr += chunk))
+    child.on('close', (code) => resolve({ code, stdout, stderr, output: `${stdout}\n${stderr}` }))
+  })
+}
+
+async function typecheck(project) {
+  const { code, output } = await runNode([bin(project, 'typescript/bin/tsc'), '--noEmit', '--pretty', 'false'], project)
+  const violations = output.split('\n').flatMap((line) => {
+    const match = line.match(/^(\S.*?)\((\d+),\d+\): error (.*)$/)
+    return match ? [{ id: 'G1', file: `${project}/${match[1]}`, detail: `linha ${match[2]}: ${match[3]}` }] : []
+  })
+  return { code, violations, output, fallback: { id: 'G1', file: `${project}/tsconfig.json` } }
+}
+
+async function lint() {
+  const { code, stdout, output } = await runNode([bin('', 'eslint/bin/eslint.js'), '--format', 'json', '--max-warnings', '0', 'api', 'web'])
+  const violations = parse(stdout, []).flatMap(({ filePath, messages }) =>
+    messages.map(({ ruleId, line, message }) => ({
+      id: ruleId?.match(/^balcao\/(G\d+)-/)?.[1] ?? 'G2',
+      file: relative(filePath),
+      detail: `linha ${line ?? 1}: ${firstLine(message)}${ruleId ? ` (${ruleId})` : ''}`,
+    })),
+  )
+  return { code, violations, output, fallback: { id: 'G2', file: 'eslint.config.mjs' } }
+}
+
+async function unitTests() {
+  const dir = mkdtempSync(path.join(tmpdir(), 'balcao-gates-'))
+  const report = path.join(dir, 'vitest.json')
+  const { code, output } = await runNode([bin('api', 'vitest/vitest.mjs'), 'run', '--reporter=default', '--reporter=json', `--outputFile.json=${report}`], 'api')
+  const results = existsSync(report) ? parse(readFileSync(report, 'utf8'), {}).testResults ?? [] : []
+  rmSync(dir, { recursive: true })
+  const violations = results
+    .filter(({ status }) => status !== 'passed')
+    .flatMap(({ name, message, assertionResults }) => {
+      const failed = assertionResults.filter(({ status }) => status === 'failed')
+      const details = failed.length ? failed.map(({ fullName, failureMessages }) => `${fullName}: ${firstLine(failureMessages[0] ?? '')}`) : [firstLine(message)]
+      return details.map((detail) => ({ id: 'G3', file: relative(name), detail }))
+    })
+  const suspect = output.match(/src\/\S+?\.test\.ts/)?.[0]
+  return { code, violations, output, fallback: { id: 'G3', file: suspect ? `api/${suspect}` : 'api/vitest.config.mts' } }
+}
+
+async function dependencyRules() {
+  const { code, stdout, output } = await runNode([bin('', 'dependency-cruiser/bin/dependency-cruiser.mjs'), '--config', '.dependency-cruiser.cjs', '--output-type', 'json', ...SOURCES])
+  const violations = (parse(stdout, {}).summary?.violations ?? []).flatMap(({ rule, from, to, cycle }) => {
+    if (!cycle) return [{ id: rule.name, file: from, detail: `importa ${to}` }]
+    // A ferramenta acusa cada ciclo uma vez só; a lista final traz todos os arquivos dele.
+    const members = cycle.map(({ name }) => name)
+    return members.map((file) => ({ id: rule.name, file, detail: `import circular: ${[...members, members[0]].join(' -> ')}` }))
+  })
+  return { code: violations.length ? 1 : code, violations, output, fallback: { id: 'G4', file: '.dependency-cruiser.cjs' } }
+}
+
+async function unusedCode(project) {
+  const { code, stdout, output } = await runNode([bin('', 'knip/bin/knip.js'), '--directory', project, '--include', Object.keys(UNUSED).join(','), '--reporter', 'json', '--no-progress'])
+  const violations = parse(stdout, {}).issues?.flatMap((issue) =>
+    Object.entries(UNUSED).flatMap(([type, label]) =>
+      (issue[type] ?? []).map(({ name, line }) => ({ id: 'G10', file: `${project}/${issue.file}`, detail: type === 'files' ? label : `${line ? `linha ${line}: ` : ''}${label}: ${name}` })),
+    ),
+  )
+  return { code, violations: violations ?? [], output, fallback: { id: 'G10', file: `${project}/knip.json` } }
+}
+
+function parse(text, empty) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return empty
+  }
+}
+
+const CHECKS = [
+  { name: 'tipos da API', rules: ['G1'], run: () => typecheck('api') },
+  { name: 'tipos do front', rules: ['G1'], run: () => typecheck('web') },
+  { name: 'lint', rules: ['G2', 'G5', 'G8', 'G12'], run: lint },
+  { name: 'testes unitários', rules: ['G3'], run: unitTests },
+  { name: 'dependências entre módulos', rules: ['G4', 'G6', 'G7', 'G8', 'G9', 'G11'], run: dependencyRules },
+  { name: 'código sem uso na API', rules: ['G10'], run: () => unusedCode('api') },
+  { name: 'código sem uso no front', rules: ['G10'], run: () => unusedCode('web') },
+]
+
+const selected = process.argv.slice(2)
+const unknown = selected.filter((id) => !RULES.includes(id))
+if (unknown.length) {
+  console.error(`Regra desconhecida: ${unknown.join(', ')}. Use ${RULES.join(', ')}.`)
+  process.exit(2)
+}
+const missing = ['.', 'api', 'web'].filter((project) => !existsSync(path.join(ROOT, project, 'node_modules')))
+if (missing.length) {
+  console.error('Faltam dependências. Rode `npm run up` antes dos gates.')
+  process.exit(2)
+}
+
+const isSelected = (id) => !selected.length || selected.includes(id)
+const outcomes = await Promise.all(
+  CHECKS.filter(({ rules }) => rules.some(isSelected)).map(async ({ name, rules, run }) => {
+    const { code, violations, output, fallback } = await run()
+    // Ferramenta que falhou sem violação reconhecida não pode passar em silêncio.
+    if (code !== 0 && !violations.length) {
+      console.log(`${output.trim()}\n`)
+      violations.push({ ...fallback, detail: `${name}: a ferramenta falhou (código ${code}), veja a saída acima` })
+    }
+    const relevant = violations.filter(({ id }) => isSelected(id) || !rules.includes(id))
+    console.log(`${relevant.length ? 'falhou' : 'ok    '}  ${name} (${rules.filter(isSelected).join(', ')})`)
+    return relevant
+  }),
+)
+
+const found = outcomes.flat().sort((a, b) => RULES.indexOf(a.id) - RULES.indexOf(b.id) || a.file.localeCompare(b.file))
+if (!found.length) {
+  console.log('\nGates: nenhuma violação.')
+} else {
+  console.log(`\nGates: ${found.length} violação(ões)`)
+  for (const { id, file, detail } of found) console.log(`${id} ${file} ${detail}`)
+  process.exitCode = 1
+}

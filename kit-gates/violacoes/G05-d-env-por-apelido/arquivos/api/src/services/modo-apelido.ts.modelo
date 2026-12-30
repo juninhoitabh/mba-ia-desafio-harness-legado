@@ -1,0 +1,5 @@
+const { env: ambiente } = process
+
+export function modoApelido(): string {
+  return ambiente.AI_MODE ?? 'fake'
+}
