@@ -2,56 +2,50 @@
 
 Central de chamados. Clientes abrem chamados, uma IA faz a triagem (categoria e prioridade) em segundo plano, atendentes assumem, respondem e resolvem, e o admin acompanha as estatísticas.
 
-- `api/`: API em Express + Prisma e o worker de triagem.
-- `web/`: front em React + Vite.
+- `api/`: API em Express e Prisma e o worker de triagem.
+- `web/`: front em React e Vite.
 - `blackbox/`: testes caixa-preta da API.
+- `kit-gates/`: violações que testam os gates.
 
-## Pré-requisitos
+## Como rodar
 
-- Node.js 22 ou superior
-- Docker com `docker compose`
+Pré-requisitos: Linux ou macOS, Git, Docker com `docker compose` no ar e Node.js LTS (22.13 ou mais novo na linha 22, ou 24).
 
-## Como subir
-
-Siga os passos na ordem. Cada parte roda em um terminal separado.
-
-**1.** Na raiz do projeto, suba o banco (Postgres 16 na porta 5432, banco `balcao`, usuário e senha `balcao`):
+Na raiz de um clone limpo:
 
 ```bash
-docker compose up -d
+npm run up
 ```
 
-**2.** Instale as dependências da API e crie o `.env`:
+O comando instala as dependências, sobe um Postgres próprio, aplica as migrations e a seed, ativa o hook de commit e deixa API, worker e front no ar. No fim, informa o que é desta cópia:
+
+```
+  Front    http://localhost:20109
+  API      http://localhost:20108
+  Banco    balcao_minha_pasta_7db8f163 em 127.0.0.1:20107 (postgresql://...)
+  Anexos   /caminho/da/copia/.balcao/uploads
+  Logs     /caminho/da/copia/.balcao/logs
+```
+
+Abra o endereço do front. As portas mudam de uma cópia para outra.
+
+| Para | Rode na raiz |
+|---|---|
+| Subir, ou subir de novo sem derrubar | `npm run up` |
+| Derrubar esta cópia, guardando banco e anexos | `npm run down` |
+| Derrubar e apagar banco e anexos | `npm run down -- --purge` |
+| Rodar os gates | `npm run gates` |
+| Rodar a caixa-preta contra esta cópia | `npm run contract` |
+
+Para trabalhar em duas cópias ao mesmo tempo, crie uma worktree e suba nela também:
 
 ```bash
-cd api && npm install && cp .env.example .env
+git worktree add ../copia-b
+cd ../copia-b
+npm run up
 ```
 
-**3.** Ainda dentro de `api/`, rode as migrations e a seed:
-
-```bash
-npx prisma migrate deploy && npm run seed
-```
-
-**4.** Ainda dentro de `api/`, suba a API (porta 4000):
-
-```bash
-npm run dev
-```
-
-**5.** Em outro terminal, a partir da raiz, suba o worker de triagem:
-
-```bash
-cd api && npm run worker
-```
-
-**6.** Em outro terminal, a partir da raiz, suba o front (porta 5173):
-
-```bash
-cd web && npm install && npm run dev
-```
-
-Abra http://localhost:5173.
+A IA roda em modo fake, sem chave. Problemas comuns, `.env` e testes de integração estão em [docs/ambiente.md](docs/ambiente.md).
 
 ## Contas da seed
 
@@ -61,39 +55,54 @@ Abra http://localhost:5173.
 | atendente | `agente@balcao.dev` | `Agente@123` |
 | cliente | `cliente@balcao.dev` | `Cliente@123` |
 
-## IA
+## Gates
 
-Por padrão a API usa o modo fake (`AI_MODE=fake` no `.env`), que classifica os chamados por palavras-chave e não precisa de chave nenhuma. Para usar a OpenAI, coloque `AI_MODE=openai` e preencha `OPENAI_API_KEY`.
+`npm run gates` roda todas as verificações, mesmo quando uma falha, e termina com uma linha por violação, com o ID e o arquivo. Um hook roda G1 e G2 antes de cada commit; a configuração dele é `.githooks/pre-commit`.
 
-## Testes
+| ID | Regra | Ferramenta |
+|---|---|---|
+| G1 | Zero erro de tipo em `api/` e `web/` | TypeScript |
+| G2 | Lint sem erro nem aviso | ESLint |
+| G3 | Testes unitários da API passam | Vitest |
+| G4 | `api/src/http/` não importa Prisma nem repositório | dependency-cruiser |
+| G5 | `process.env` e `import.meta.env` só nas pastas `config/` | ESLint, regra local |
+| G6 | `api/src/services/` não importa Express, Multer nem `api/src/http/` | dependency-cruiser |
+| G7 | `openai` só em `api/src/integrations/` | dependency-cruiser |
+| G8 | `web/` não importa arquivos de `api/` | dependency-cruiser e ESLint, regra local |
+| G9 | Nenhum import circular | dependency-cruiser |
+| G10 | Nenhum arquivo, export, tipo ou dependência sem uso | Knip |
+| G11 (própria) | `@prisma/client` só em `api/src/repositories/` | dependency-cruiser |
+| G12 (própria) | Nenhum endereço fixo em `api/src/` e `web/src/` | ESLint, regra local |
 
-**Unitários**, dentro de `api/` (não precisam de banco):
-
-```bash
-npm test
-```
-
-**Integração**, dentro de `api/`. Eles usam um banco separado, `balcao_test`, que precisa ser criado e migrado na mão antes da primeira vez. Com o banco do passo 1 no ar, a partir da raiz:
-
-```bash
-docker compose exec db psql -U balcao -c "CREATE DATABASE balcao_test"
-cd api
-DATABASE_URL=postgresql://balcao:balcao@localhost:5432/balcao_test npx prisma migrate deploy
-npm run test:integration
-```
-
-**Caixa-preta**, com a API e o worker no ar (passos 4 e 5), a partir da raiz:
+Para ver as regras próprias falharem, com o `git status` limpo e depois de `npm run up`:
 
 ```bash
-cd blackbox && npm install && npm test
+bash kit-gates/verificar.sh . "npm run gates" G11
+bash kit-gates/verificar.sh . "npm run gates" G12
 ```
 
-## Problemas comuns
+O kit planta o exemplo de `kit-gates/violacoes/`, roda os gates, confere a linha e desfaz. A motivação de cada regra está em [docs/gates.md](docs/gates.md).
 
-- **Porta 4000 ocupada**: tem outra API rodando. Descubra o processo com `lsof -i :4000` e mate com `kill -9 <pid>`.
-- **Porta 5173 ocupada**: o Vite não troca de porta sozinho. Mate o processo que está nela, do mesmo jeito.
-- **Porta 5432 ocupada**: provavelmente tem um Postgres instalado na máquina. Pare ele (`sudo service postgresql stop`) antes do passo 1.
-- **A seed falha com "Unique constraint failed"**: a seed já rodou nesse banco. Para começar do zero, rode `docker compose down -v` e volte ao passo 1.
-- **Chamado fica "Em triagem" para sempre**: o worker não está rodando. Veja o passo 5.
-- **Erro de CORS no navegador**: abra o front em `http://localhost:5173`, e não em `127.0.0.1`.
-- **Os anexos sumiram**: eles ficam em `/tmp/balcao/uploads`, que é apagado quando a máquina reinicia.
+## Decisões
+
+**Isolamento das cópias.** Cada cópia tem um projeto do Docker Compose com o próprio Postgres, e não uma base num Postgres comum: assim, derrubar uma não exige saber se outra ainda usa o servidor. Custa um contêiner a mais por cópia. O nome vem da pasta e de um hash do caminho; as portas são procuradas entre 20000 e 29999 a partir de um ponto próprio da cópia. Anexos, logs e estado ficam em `.balcao/`, dentro dela.
+
+**Sem endereço padrão.** CORS, URL da API, porta e pasta de anexos vêm só do `.env` que a subida grava. Com um padrão no código, uma cópia mal configurada falaria com a outra sem ninguém perceber; agora ela para com erro.
+
+**Seed repetível.** Contas são achadas por e-mail e chamados por um ID fixo. O que já existe não é alterado.
+
+**Correção das violações.** A API responde como antes: a caixa-preta original passa inteira, e 68 respostas de casos que ela não cobre saíram iguais às do código original.
+
+- G4 e G6: `api/src/main.ts` cria repositórios e serviços e os entrega às rotas. O erro de regra saiu do `http/` para `api/src/services/errors.ts`, e o upload recebe usuário e arquivo em vez da requisição.
+- G5: toda variável passa por `api/src/config/env.ts` ou `web/src/config/env.ts`.
+- G7: a rota de sugestão tinha uma cópia da chamada à OpenAI; agora usa o cliente que já existia em `integrations/`. Dos dois textos de prompt, ficou o do cliente.
+- G8: o front declara os próprios tipos.
+- G9: a função que formata a referência do chamado foi para o serviço de notificação, o que desfez o ciclo entre os serviços de chamado e de notificação.
+- G10: saíram `lodash`, `axios`, `legacy-sla.ts` e os exports sem uso.
+- G2: os `any` viraram tipos. Nos testes, mudaram imports e tipos; entradas e resultados esperados são os mesmos.
+
+**Documentação para agentes.** O `CLAUDE.md` antigo citava pastas e comandos inexistentes e mandava usar `any` e `kill -9`. Agora ele só aponta para o [AGENTS.md](AGENTS.md), um índice curto, e o detalhe fica em `docs/`. O que dava para verificar virou gate em vez de instrução.
+
+## Registro de incidentes
+
+Os erros reais dos agentes neste trabalho, e a mudança que impede cada um, estão em [docs/incidentes.md](docs/incidentes.md).
