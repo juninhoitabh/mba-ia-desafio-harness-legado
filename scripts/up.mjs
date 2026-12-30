@@ -25,6 +25,17 @@ function run(command, args, options) {
   if (status !== 0) throw new Error(`${path.basename(args[0])} ${args.slice(1).join(' ')} falhou:\n${stdout}${stderr}`)
 }
 
+// Worktrees dividem o mesmo .git/config: duas subidas juntas disputam a trava do Git, então só grava se falta.
+async function enableHook() {
+  const git = (...args) => spawnSync('git', ['config', ...args], { cwd: ROOT, encoding: 'utf8' })
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (git('--get', 'core.hooksPath').stdout.trim() === '.githooks') return
+    git('core.hooksPath', '.githooks')
+    await sleep(200)
+  }
+  throw new Error('não consegui ativar o hook de commit (git config core.hooksPath .githooks)')
+}
+
 async function responds(url) {
   try {
     return (await fetch(url, { signal: AbortSignal.timeout(2000) })).ok
@@ -61,7 +72,7 @@ async function up() {
 
   step('instalando dependências (demora só na primeira vez)')
   await Promise.all(['.', 'api', 'web'].map(installDependencies))
-  run('git', ['config', 'core.hooksPath', '.githooks'])
+  await enableHook()
 
   step(`subindo o Postgres em 127.0.0.1:${db}`)
   startDatabase(db)
