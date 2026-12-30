@@ -1,0 +1,20 @@
+{
+  "name": "balcao-harness",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "up": "node scripts/up.mjs",
+    "down": "node scripts/down.mjs",
+    "gates": "node scripts/gates.mjs",
+    "contract": "node scripts/contract.mjs"
+  },
+  "devDependencies": {
+    "dependency-cruiser": "^18.9.1",
+    "eslint": "^10.17.0",
+    "knip": "^6.59.0",
+    "typescript": "5.9",
+    "typescript-eslint": "^8.79.0"
+  }
+}

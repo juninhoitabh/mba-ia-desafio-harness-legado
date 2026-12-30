@@ -1,14 +1,21 @@
+# Suba com `npm run up`: ele dá a cada cópia um projeto, um banco e uma porta próprios.
 services:
   db:
     image: postgres:16
     environment:
       POSTGRES_USER: balcao
       POSTGRES_PASSWORD: balcao
-      POSTGRES_DB: balcao
+      POSTGRES_DB: ${BALCAO_DB_NAME:?rode npm run up na raiz}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${BALCAO_DB_PORT:?rode npm run up na raiz}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Por TCP: na criação do banco, o servidor provisório só atende pelo socket.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U balcao -d $$POSTGRES_DB"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
 
 volumes:
   pgdata:
