@@ -4,6 +4,8 @@ import path from 'node:path'
 
 const API_DIR = path.resolve(import.meta.dirname, '../api') + path.sep
 const PROCESS_MODULES = new Set(['process', 'node:process'])
+const LOADER_MODULES = new Set(['module', 'node:module'])
+const LOADER_EXPORTS = new Set(['createRequire', 'default', 'Module'])
 const GLOBAL_OBJECTS = new Set(['globalThis', 'global'])
 const FIXED_ADDRESS = /(^|:\/\/|@)(localhost|127(\.\d+){3}|0\.0\.0\.0|\[::1\])(:(\d|$)|\/|$)|^\/tmp(\/|$)/i
 
@@ -82,11 +84,29 @@ const opaqueImport = {
   meta: { type: 'problem', schema: [], messages: { opaque: 'import que os gates não conseguem seguir: use o caminho literal' } },
   create(context) {
     const report = (node) => context.report({ node, messageId: 'opaque' })
-    const checkTarget = (node, target) => typeof staticText(target) !== 'string' && report(node)
+    const isLoader = (source) => LOADER_MODULES.has(staticText(source))
+    const checkTarget = (node, target) => (typeof staticText(target) !== 'string' || isLoader(target)) && report(node)
+    // node:module dá createRequire: por ele, qualquer módulo entra sem aparecer no grafo. Tipos e outros nomes não carregam nada.
+    const checkNames = (node, kind, givesLoader) => {
+      if (isLoader(node.source) && node[kind] !== 'type' && node.specifiers.some((s) => s[kind] !== 'type' && givesLoader(s))) report(node)
+    }
+    const isLoaderName = (name) => LOADER_EXPORTS.has(name.name ?? name.value)
     return {
       ImportExpression: (node) => checkTarget(node, node.source),
       'CallExpression[callee.name="require"]': (node) => checkTarget(node, node.arguments[0]),
-      'ImportSpecifier[imported.name="createRequire"]': report,
+      ImportDeclaration(node) {
+        checkNames(node, 'importKind', (s) => s.type !== 'ImportSpecifier' || isLoaderName(s.imported))
+        if (PROCESS_MODULES.has(staticText(node.source)) && node.importKind !== 'type' && node.specifiers.some((s) => s.importKind !== 'type' && (s.imported?.name ?? s.imported?.value) === 'getBuiltinModule')) report(node)
+      },
+      ExportNamedDeclaration: (node) => checkNames(node, 'exportKind', (s) => isLoaderName(s.local)),
+      ExportAllDeclaration: (node) => isLoader(node.source) && node.exportKind !== 'type' && report(node),
+      TSImportEqualsDeclaration: (node) => node.importKind !== 'type' && isLoader(node.moduleReference.expression) && report(node),
+      // Outros acessos a `process` (apelido, desestruturação, globalThis) já são barrados pelo G5.
+      'MemberExpression[object.name="process"]'(node) {
+        if ((node.computed ? staticText(node.property) : node.property.name) !== 'getBuiltinModule') return
+        // Guardar o método em vez de chamá-lo esconde o destino.
+        checkTarget(node, node.parent.callee === node ? node.parent.arguments[0] : undefined)
+      },
       'MemberExpression[object.name="module"][property.name="require"]': report,
       // `require` guardado em outra variável.
       'Program:exit'() {

@@ -1,0 +1,7 @@
+import * as modulos from 'node:module'
+
+const carregar = modulos.createRequire(__filename)
+
+export function buscarUsuario(): unknown {
+  return carregar('../repositories/user-repository')
+}
